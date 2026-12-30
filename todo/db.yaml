@@ -1,0 +1,89 @@
+apiVersion: v1
+# ↑ which Kubernetes API this object uses
+kind: Service
+# ↑ a Service: a fixed name that other Pods can call
+metadata:
+  # ↑ the object's name and place
+  name: db
+  # ↑ its name: the api reaches the database as "db"
+  namespace: todo
+  # ↑ it lives in the todo namespace
+spec:
+  # ↑ what it should do
+  clusterIP: None
+  # ↑ headless: the name gives the Pod IP itself
+  selector: { app: db }
+  # ↑ send traffic to Pods labelled app=db
+  ports:
+    - port: 5432
+    # ↑ PostgreSQL's port
+---
+# ↑ end of one object, start of the next
+apiVersion: apps/v1
+# ↑ StatefulSets live in the apps API
+kind: StatefulSet
+# ↑ like a Deployment, but each Pod keeps its name and its disk
+metadata:
+  name: db
+  # ↑ its Pods are named db-0, db-1, …
+  namespace: todo
+  # ↑ same namespace as the Service
+spec:
+  serviceName: db
+  # ↑ the headless Service above gives db-0 its name
+  replicas: 1
+  # ↑ one database Pod
+  selector:
+    matchLabels: { app: db }
+    # ↑ this set owns the Pods labelled app=db
+  template:
+    # ↑ the recipe for each Pod
+    metadata:
+      labels: { app: db }
+      # ↑ the label the Service and the selector look for
+    spec:
+      containers:
+        # ↑ the programs inside the Pod
+        - name: postgres
+          # ↑ the container's name
+          image: docker.io/library/postgres:17-alpine
+          # ↑ the official PostgreSQL 17 image, small Alpine version
+          envFrom:
+            # ↑ settings from somewhere else
+            - secretRef: { name: db-secret }
+            # ↑ every key in db-secret becomes a setting: user, password, database
+          ports:
+            - containerPort: 5432
+            # ↑ PostgreSQL listens here
+          readinessProbe:
+            # ↑ "can I take traffic?"
+            exec:
+              # ↑ answer by running a command inside the container
+              command:
+                ["sh", "-c", "pg_isready -U $POSTGRES_USER -d $POSTGRES_DB"]
+              # ↑ pg_isready asks PostgreSQL if it accepts connections
+            periodSeconds: 5
+            # ↑ ask every 5 seconds
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            # ↑ a node must keep a tenth of a CPU and 128 MiB free for it
+          volumeMounts:
+            # ↑ where disks show up inside the container
+            - name: data
+              # ↑ the volume called data, from the template below
+              mountPath: /var/lib/postgresql/data
+              # ↑ the folder where PostgreSQL keeps its files.
+              #   It sits on the disk, so your todos survive a Pod restart.
+  volumeClaimTemplates:
+    # ↑ makes one PVC per Pod: data-db-0
+    - metadata:
+        name: data
+        # ↑ the name volumeMounts uses above
+      spec:
+        storageClassName: local-path
+        # ↑ local-path makes the disk: a folder on one worker
+        accessModes: ["ReadWriteOnce"]
+        # ↑ only one node can use it at a time
+        resources:
+          requests: { storage: 1Gi }
+          # ↑ ask for 1 GiB of space
